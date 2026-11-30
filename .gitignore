@@ -1,4 +1,4 @@
-# Generated Quartus/ModelSim files
+# Quartus and ModelSim generated files
 **/db/
 **/incremental_db/
 **/output_files/
@@ -8,10 +8,3 @@
 *.cr.mti
 *.qws
 transcript
-# Bundled demos and dependencies are intentionally excluded.
-**/reference/
-**/demo/
-**/VGA/
-# Include the custom Milestone 2 VGA source.
-!Milestone 2/VGA/
-!Milestone 2/VGA/vga_conveyor.v

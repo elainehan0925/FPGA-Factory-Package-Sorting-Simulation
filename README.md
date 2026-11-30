@@ -1,54 +1,75 @@
 # FPGA Factory Package Sorting Simulation
 
-An ECE241 Verilog project that models a factory conveyor sorting packages into two bins. The design combines package generation, conveyor movement, bin counters, keyboard input, automatic/manual sorting, and a VGA display.
+An ECE241 Verilog project modelling a factory conveyor that sorts packages into two bins, with keyboard input, automatic/manual sorting, bin counters, and VGA output.
 
 ## Features
 
-- **Automatic sorting:** routes type 0 packages to bin A and type 1 packages to bin B when the destination bin has space.
-- **Manual sorting:** records a bin selection and checks it against the package type and bin capacity.
-- **Sorting control:** coordinates conveyor movement, bin increments, and manual transfers. Movement is gated by reset, run enable, the timing pulse, and the error-stop signal.
-- **Error indication:** the integrated top level latches a sorting error, stops movement, and flashes the LEDs until reset.
-- **VGA output:** displays conveyor contents and bin counts.
+- **Pseudorandom arrivals and types:** two continuously running 16-bit LFSRs select whether a package arrives and its type at each eligible movement.
+- **Automatic sorting:** type 0 goes to bin A; type 1 goes to bin B, provided the destination has space.
+- **Manual sorting:** validates the user's bin selection and reports incorrect sorting.
+- **Conveyor control:** coordinates movement and transfers with run, reset, and error-stop signals.
+- **VGA output:** displays conveyor packages and bin counts.
+- **Error indication:** the published integrated top level latches sorting errors and flashes the LEDs until reset.
 
-## Repository layout
+## Source layout
 
-| Path | Contents |
+Sources are organized by function, with one active version of each module.
+
+| Folder | Purpose |
 | --- | --- |
-| [Milestone 1](Milestone%201/) | Foundational modules and testbenches for package generation, timing, conveyor movement, bin counting, user input, and VGA. |
-| [Milestone 2](Milestone%202/) | Automatic sorting, manual sorting, sort control, their three testbenches, and the updated VGA conveyor module. |
-| [Integration/top/top.v](Integration/top/top.v) | Top level connecting keyboard input, timing, package generation, conveyor, bins, sorting logic, error indication, and VGA. |
-| [legacy-backups](legacy-backups/) | Preserved earlier source versions. |
-| [source-manifest.csv](source-manifest.csv) | Original source paths, uploaded paths, and SHA-256 hashes. |
+| [src/top](src/top/) | Integrated top-level wiring; start with `top.v`. |
+| [src/package_generator](src/package_generator/) | Random package generator and its two LFSR modules. |
+| [src/conveyor](src/conveyor/) | Eight-slot conveyor state and movement. |
+| [src/sorting](src/sorting/) | Automatic sorting, manual sorting, and transfer control. |
+| [src/bins](src/bins/) | Bin counts and full/empty indicators. |
+| [src/timing](src/timing/) | Fixed one-second pulse generation. |
+| [src/input](src/input/) | Keyboard command registration. |
+| [src/display](src/display/) | VGA conveyor and bin rendering. |
+| [tb](tb/) | Module testbenches, grouped by the same functions. |
+| [scripts](scripts/) | ModelSim simulation commands. |
+| [archive](archive/) | Distinct earlier implementations and backup sources, grouped by function. |
 
-### Milestone 2 modules
+Identical old copies have been consolidated. [source-manifest.csv](source-manifest.csv) maps every previous source path to its new location and records SHA-256 hashes. Original milestone names appear only as provenance in that mapping.
 
-| Module | Purpose |
-| --- | --- |
-| `automatic_sorting_system` | Chooses the destination bin and reports whether an automatic transfer is valid. |
-| `manual_sorting_system` | Stores the user's selection, validates a manual transfer, and reports a wrong-bin selection. |
-| `sort_control` | Selects automatic or manual results and generates movement, transfer, and bin increment signals. |
-| `vga_conveyor` | Renders conveyor slots, package types, and bin counts. |
+## Random package generation
 
-## Building and simulation
+`src/package_generator/PackageGenerator.v` contains `packageGenerator`, `lfsr_16bit1`, and `lfsr_16bit2`. Its contents preserve the saved local implementation:
 
-This repository is a **source-only archive**, not a complete standalone Quartus project.
+| LFSR | Seed | XOR feedback bits | State period for this seed |
+| --- | --- | --- | --- |
+| Arrival | `16'hAD1F` | 15, 13, 6, 7 | 4,095 |
+| Type | `16'hAF5B` | 15, 12, 3, 7 | 16,383 |
 
-For an integrated build, use `Integration/top/top.v`, the Milestone 2 sorting and VGA modules, and compatible foundational modules from Milestone 1. Select one definition of each module: the milestone folders contain alternative versions and should not all be compiled into one library.
+The periods were checked by enumerating each shift/XOR recurrence until its seed repeated; these configurations are not maximal-length 16-bit LFSRs.
 
-The integrated design also requires the matching course support files, including the PS/2 controller, VGA adapter/controller/address translator, generated PLL, and memory images. These dependencies, Quartus project configuration, and board pin assignments must be supplied separately. Simulation of vendor components may require Intel simulation libraries.
+The generator asserts `package_status` only when reset is inactive, movement is enabled, the system is running, the conveyor is available, and the arrival bit is high. `package_type` directly follows the second LFSR output. The conveyor captures both signals on the rising clock edge of an enabled movement.
 
-For module-level simulation, compile a selected module with its corresponding testbench in ModelSim/Questa. Testbenches are included for the automatic sorting system, manual sorting system, and sort controller; their presence does not imply a passing test run.
+Both LFSRs continue advancing while the conveyor is stopped. Stored conveyor packages remain unchanged. Reset restarts the same deterministic sequences; these are pseudorandom sources, not independent true randomness. Arrivals are tied to movement opportunities, not an independent real-time arrival queue.
 
-Generated Quartus/ModelSim files, waveforms, project UI state, bundled examples, and assignment PDFs are excluded. No new simulation or FPGA validation was performed as part of this upload or README update.
+## Run the package-generator testbench
 
-## Version notes
+From the repository root in the ModelSim Transcript:
 
-Earlier Milestone 1 VGA/top-level variants have interface differences documented in [README.txt](README.txt). The uploaded `Integration/top/top.v` declares eight-bit VGA RGB outputs. Match module interfaces when selecting sources for a build.
+```tcl
+do scripts/run_package_generator.do
+```
+
+The script compiles the generator and testbench, adds the signals to the waveform viewer, and runs until `$stop`. Inspect package status and type at rising clock edges when `pulse` is high.
+
+The testbench exercises stopped operation, missing movement pulses, random arrivals, unavailable conveyor space, resume, and reset. It uses waveform inspection rather than automatic assertions.
+
+Validation for this update: ModelSim Intel FPGA Edition 10.5b compiled the saved generator and testbench with zero errors/warnings and ran to `$stop` at 10,780 ns with zero errors/warnings. This was a module-level run, not an integrated FPGA build.
+
+## Build dependencies
+
+This is a source-only repository. Use the active modules under `src/` for integration; do not compile `archive/` with them, because older files define duplicate modules and may use different interfaces.
+
+A board build still needs the matching course PS/2 controller/support modules, VGA adapter/controller/address translator, PLL, memory images, Intel libraries where applicable, and Quartus device/pin/project configuration. Those dependencies and generated build products are not included.
+
+The local Quartus project folders have not been moved by this GitHub reorganization. A new checkout needs project source paths configured for the `src/` layout. Automatic speed control discussed as a future extension is not implemented in this upload.
 
 ## Credits
 
 This is a collaborative ECE241 project. My project partner, **Rhett Zhang**, contributed the **package generator**, **second counter (`sec_counter`)**, and **part of the VGA implementation**.
 
 The custom VGA implementation also adapts supplied example code; existing attribution is preserved.
-
-See [README.txt](README.txt) for additional archive notes.

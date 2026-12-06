@@ -39,8 +39,9 @@ module top (CLOCK_50, SW, KEY, LEDR, PS2_CLK, PS2_DAT, VGA_R, VGA_G, VGA_B, VGA_
 	
 	wire valid_auto, bin_auto;
 	wire valid_manual, bin_manual, sort_error, jam_error;
+	wire jam_led, sort_led;
 	
-	reg error_stop;
+	wire error_stop;
 	
 	// user input registration
 	PS2_Controller ps2 (.CLOCK_50(CLOCK_50),.reset(reset),.the_command(8'b0),.send_command(1'b0),.PS2_CLK(PS2_CLK),
@@ -90,7 +91,16 @@ module top (CLOCK_50, SW, KEY, LEDR, PS2_CLK, PS2_DAT, VGA_R, VGA_G, VGA_B, VGA_
 	.mode(mode),.error_stop(error_stop),.bin_auto(bin_auto),.valid_auto(valid_auto),
 	.bin_manual(bin_manual),.valid_manual(valid_manual),.transfer_enable(transfer_enable),
 	.move(move),.increment_A(increment_A),.increment_B(increment_B),.block(block));
-
+	
+	//error detector
+	error_detector e1(.CLOCK_50(CLOCK_50), .reset(reset), .pulse(pulse), .slot_type(slot_type[7]), 
+	.slot_status(slot_status[7]), .full_A(full_A), .full_B(full_B), .run_enable(run_enable), .jam_error(jam_error));
+	
+	//error recovery
+	recovery r1(.CLOCK_50(CLOCK_50), .reset(reset), .clear_error(~KEY[1]), .jam_error(jam_error), .sort_error(sort_error), 
+	.slot_status(slot_status[7]), .slot_type(slot_type[7]), .full_A(full_A), .full_B(full_B), .sort_led(sort_led), .jam_led(jam_led), 
+	.error_stop(error_stop));
+	
 	// error stop
 	reg [25:0] clk;
 	reg flash;
@@ -102,7 +112,6 @@ module top (CLOCK_50, SW, KEY, LEDR, PS2_CLK, PS2_DAT, VGA_R, VGA_G, VGA_B, VGA_
 		else if(error_stop==1'b1) begin
 			if(clk==26'd49999999) begin
 				clk<=26'd0;
-			flash<=~flash;;
 				flash<=~flash;
 			end
 			else
@@ -114,29 +123,16 @@ module top (CLOCK_50, SW, KEY, LEDR, PS2_CLK, PS2_DAT, VGA_R, VGA_G, VGA_B, VGA_
 		end
 	end
 
-	always @(posedge CLOCK_50) begin
-		if(reset==1'b1)
-			error_stop<=1'b0;
-		else if(sort_error==1'b1) 
-			error_stop<=1'b1;
-			
-	end
-	assign LEDR[0]=flash;
-	assign LEDR[1]=flash;
-	assign LEDR[2]=flash;
-	assign LEDR[3]=flash;
-	assign LEDR[4]=flash;
-	assign LEDR[5]=flash;
-	assign LEDR[6]=flash;
-	assign LEDR[7]=flash;
-	assign LEDR[8]=flash;
-	assign LEDR[9]=flash;
+	assign LEDR[0]=jam_led&flash;
+	assign LEDR[1]=sort_led&flash;
+	assign LEDR[2]=(jam_led|sort_led)&flash;
+	assign LEDR[9:3]=7'b0000000;
 	
 
 
 	// vga
-	vga_conveyor v1(.CLOCK_50(CLOCK_50), .reset(reset),.pulse(pulse), .slot_status(slot_status),.slot_type(slot_type),.count_A(count_A), .count_B(count_B), .VGA_R(VGA_R), .VGA_G(VGA_G), .VGA_B(VGA_B), .VGA_HS(VGA_HS), .VGA_VS(VGA_VS),.VGA_BLANK_N(VGA_BLANK_N), .VGA_SYNC_N(VGA_SYNC_N), .VGA_CLK(VGA_CLK));
-	 
-
-
+	vga_conveyor v1(.CLOCK_50(CLOCK_50),.reset(reset),.pulse(pulse),.move(move),.slot_status(slot_status),.slot_type(slot_type),
+	.count_A(count_A),.count_B(count_B),.mode(mode), .run_enable(run_enable), .block(block), .error_stop(error_stop), .VGA_R(VGA_R),.VGA_G(VGA_G),.VGA_B(VGA_B),.VGA_HS(VGA_HS),.VGA_VS(VGA_VS),.VGA_BLANK_N(VGA_BLANK_N),
+	.VGA_SYNC_N(VGA_SYNC_N),.VGA_CLK(VGA_CLK));
+	
 endmodule

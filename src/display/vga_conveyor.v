@@ -1,12 +1,83 @@
 `default_nettype none
-module vga_conveyor(CLOCK_50, reset, pulse, slot_status, slot_type, count_A, count_B, VGA_R, VGA_G, VGA_B, VGA_HS, VGA_VS, VGA_BLANK_N, VGA_SYNC_N, VGA_CLK);
+module vga_conveyor(CLOCK_50, reset, pulse, move, slot_status, slot_type, count_A, count_B, mode, run_enable, block, error_stop, VGA_R, VGA_G, VGA_B, VGA_HS, VGA_VS, VGA_BLANK_N, VGA_SYNC_N, VGA_CLK);
 	
-	input wire CLOCK_50, reset, pulse;
+	input wire CLOCK_50, reset, pulse, move;
 	input wire [7:0] slot_status, slot_type;
 	input wire [1:0] count_A, count_B;
+	input wire mode, run_enable, block, error_stop;
 	output wire [7:0] VGA_R, VGA_G, VGA_B;
 	output wire VGA_HS, VGA_VS;
 	output wire VGA_BLANK_N, VGA_SYNC_N, VGA_CLK;
+	
+	wire [nX-1:0] package_x;
+	wire [nY-1:0] package_y;
+	
+	wire [9:0] package_address;
+	wire [8:0] package_color_A, package_color_B;
+	
+	wire package_write;
+	wire package_is_B;
+	wire [8:0] package_pixel_color;
+	wire drawing_slot;
+	wire [8:0] fixed_pixel_color;
+	
+	wire [12:0] slot_background_address;
+	wire [8:0] slot_background_color;
+	wire package_is_empty;
+	
+	wire [nX-1:0] belt_local_x;
+	wire [nY-1:0] belt_local_y;
+	
+	wire [14:0] belt_address;
+	wire [8:0] belt_pixel_color;
+	
+	wire [nX-1:0] mode_local_x;
+	wire [nY-1:0] mode_local_y; 
+	
+	wire [13:0] text_address;
+	wire [8:0] text_pixel_color;
+	wire text_color;
+	assign text_pixel_color = text_color ? 9'b111111111 : 9'b001001010;
+	
+	reg [3:0] text_index;
+	
+	assign belt_local_x = X -16;
+	assign belt_local_y = Y -252;
+	
+	assign belt_address = {belt_statu, belt_local_y [4:0], belt_local_x [8:0]};
+	
+	wire drawing_belt;
+	regn DB (y_Q == DRAW_BELT, ~reset, 1'b1, CLOCK_50, drawing_belt);
+	defparam DB.n=1;
+	
+	wire drawing_text;
+	regn DT (y_Q == DRAW_TEXT, ~reset, 1'b1, CLOCK_50, drawing_text);
+	defparam DT.n=1;
+	
+	assign package_address = {Y[4:0], X[4:0]};
+	assign slot_background_address = {slot_index, Y[4:0], X[4:0]};
+	assign mode_local_x = (X >= 505) ? X - 505 : X- 380;
+	assign mode_local_y = Y - 25;
+	assign text_address = {text_index[2:0], mode_local_y[3:0], mode_local_x[6:0]};
+	
+	always @(*) begin
+		if(X < 505) begin 
+			if(mode == 1'b1)
+				text_index = 4'd1;// manual
+			else
+				text_index = 4'd0;// auto
+		end
+		else begin
+			if(error_stop)
+				text_index = 4'd5;// error
+			else if(!run_enable)
+				text_index = 4'd3;// paused
+			else if(block)
+				text_index = 4'd4;// blocked
+			else
+				text_index = 4'd2;// running
+		end
+	end
 	
    // default resolution. Specify a resolution in top.v
    parameter RESOLUTION = "640x480"; // "640x480" "320x240" "160x120"
@@ -20,7 +91,7 @@ module vga_conveyor(CLOCK_50, reset, pulse, slot_status, slot_type, count_A, cou
    parameter nY = (RESOLUTION == "640x480") ? 9 : ((RESOLUTION == "320x240") ? 8 : 7);
 
    // state codes for FSM that choses which object to draw at a given time
-   parameter DRAW_BG = 3'd0, DRAW_EMPTY = 3'd1, DRAW_A = 3'd2, DRAW_B = 3'd3, DRAW_BELT= 3'd4, DRAW_BELTFRAME= 3'd5, DRAW_BIN = 3'd6;
+   parameter DRAW_BG = 3'd0, DRAW_SLOT = 3'd1,  DRAW_BELT= 3'd4, DRAW_BIN = 3'd6, DRAW_TEXT = 3'd7;
 	
 	parameter slot_w = 32, slot_h = 32, slot_start_x = 24, slot_start_y = 220, slot_next = 48;
 	parameter belt_x = 16, belt_y = 252, belt_w =392, belt_h = 28;
@@ -42,23 +113,11 @@ module vga_conveyor(CLOCK_50, reset, pulse, slot_status, slot_type, count_A, cou
 	reg write, Lxc, Lyc, Exc, Eyc;      // box control signals
 	reg [COLOR_DEPTH-1:0] color;
 	
-	
-	vga_adapter VGA( ~reset, CLOCK_50, color, (y_Q == DRAW_BG | y_Q == DRAW_BELTFRAME | y_Q == DRAW_BELT | y_Q == DRAW_BIN) ? X : slot_x + X, (y_Q == DRAW_BG | y_Q == DRAW_BELTFRAME | y_Q == DRAW_BELT | y_Q == DRAW_BIN) ? Y : slot_y + Y, write & ~reset, VGA_R, VGA_G, VGA_B, VGA_HS, VGA_VS, VGA_BLANK_N, VGA_SYNC_N, VGA_CLK);
-	defparam VGA.RESOLUTION = RESOLUTION;
-	defparam VGA.COLOR_DEPTH = COLOR_DEPTH;
-	defparam VGA.BACKGROUND_IMAGE = 
-            (RESOLUTION == "640x480") ?
-                ((COLOR_DEPTH == 9) ? "./MIF/rainbow_640_9.mif" :
-                ((COLOR_DEPTH == 6) ? "./MIF/rainbow_640_6.mif" :
-                "./MIF/rainbow_640_3.mif")) : 
-            ((RESOLUTION == "320x240") ?
-                ((COLOR_DEPTH == 9) ? "./MIF/rainbow_320_9.mif" :
-                ((COLOR_DEPTH == 6) ? "./MIF/rainbow_320_6.mif" :
-                "./MIF/rainbow_320_3.mif")) : 
-                    // 160x120
-                    ((COLOR_DEPTH == 9) ? "./MIF/rainbow_160_9.mif" :
-                    ((COLOR_DEPTH == 6) ? "./MIF/rainbow_160_6.mif" :
-                    "./MIF/rainbow_160_3.mif")));
+	//package_write & ~reset
+	vga_adapter VGA( ~reset, CLOCK_50, package_pixel_color, package_x, package_y, package_write & ~reset, VGA_R, VGA_G, VGA_B, VGA_HS, VGA_VS, VGA_BLANK_N, VGA_SYNC_N, VGA_CLK);
+		defparam VGA.RESOLUTION = RESOLUTION;
+		defparam VGA.COLOR_DEPTH = COLOR_DEPTH;
+		defparam VGA.BACKGROUND_IMAGE = "./MIF/factory_bg_640_9.mif";
 	
 	
 	up_count Cx ({nX{1'd0}}, CLOCK_50, ~reset, Lxc, Exc, X);
@@ -66,10 +125,60 @@ module vga_conveyor(CLOCK_50, reset, pulse, slot_status, slot_type, count_A, cou
    up_count Cy ({nY{1'd0}}, CLOCK_50, ~reset, Lyc, Eyc, Y);
         defparam Cy.n = nY;
 	  
+	// package address
+	object_mem package_A(package_address, CLOCK_50, package_color_A);
+		defparam package_A.n = 9;
+		defparam package_A.Mn = 10;
+		defparam package_A.INIT_FILE = "./MIF/package_A_32_9.mif";
+	
+	object_mem package_B(package_address, CLOCK_50, package_color_B);
+		defparam package_B.n = 9;
+		defparam package_B.Mn = 10;
+		defparam package_B.INIT_FILE = "./MIF/package_B_32_9.mif";	
+		
+	object_mem slot_background (slot_background_address, CLOCK_50, slot_background_color);
+		defparam slot_background.n =9;
+		defparam slot_background.Mn =13;
+		defparam slot_background.INIT_FILE = "./MIF/slot_background_32_9.mif";
+		
+	object_mem belt_image (belt_address, CLOCK_50, belt_pixel_color);
+		defparam belt_image.n =9;
+		defparam belt_image.Mn =15;
+		defparam belt_image.INIT_FILE = "./MIF/belt_frames_9.mif";
+		
+	object_mem text_image (text_address, CLOCK_50, text_color);
+		defparam text_image.n =1;
+		defparam text_image.Mn =14;
+		defparam text_image.INIT_FILE = "./MIF/hud_top_1.mif";
+		
+	regn PE (~slot_status[slot_index], ~reset, 1'b1, CLOCK_50, package_is_empty);
+		defparam PE.n = 1;
+	
+	regn PX ((y_Q == DRAW_SLOT) ? slot_x + X: X, ~reset, 1'b1, CLOCK_50, package_x);
+		defparam PX.n = nX;
+	
+	regn PY ((y_Q == DRAW_SLOT) ? slot_y + Y: Y, ~reset, 1'b1, CLOCK_50, package_y);
+		defparam PY.n = nY;
+		
+	regn PD (y_Q == DRAW_SLOT, ~reset, 1'b1, CLOCK_50, drawing_slot);
+		defparam PD.n = 1;
+		
+	regn PC (color, ~reset, 1'b1, CLOCK_50, fixed_pixel_color);
+		defparam PC.n = 9;
+		
+	regn PW (write && ((y_Q == DRAW_SLOT) | (y_Q == DRAW_BIN) | (y_Q == DRAW_BELT) | (y_Q == DRAW_TEXT)), ~reset, 1'b1, CLOCK_50, package_write);
+		defparam PW.n = 1;
+	
+	regn PS (slot_type[slot_index], ~reset, 1'b1, CLOCK_50, package_is_B);
+		defparam PS.n = 1;
+		
+	
+	assign package_pixel_color =drawing_slot? (package_is_empty? slot_background_color: (package_is_B ? package_color_B : package_color_A)): drawing_belt ? belt_pixel_color : drawing_text ? text_pixel_color : fixed_pixel_color;
+	
 	always@(posedge CLOCK_50) begin
 		if(reset)
 				belt_statu <= 1'b0;
-			else if (pulse)
+			else if (move)
 				belt_statu <= ~belt_statu;
 	end
 	
@@ -78,7 +187,7 @@ module vga_conveyor(CLOCK_50, reset, pulse, slot_status, slot_type, count_A, cou
 			slot_index <= 3'b000;
 		else if (y_Q == DRAW_BG)
 			slot_index <= 3'b000;
-		else if ((y_Q == DRAW_EMPTY | y_Q == DRAW_A | y_Q == DRAW_B) & X == slot_w - 1 & Y == slot_h - 1) begin
+		else if (y_Q == DRAW_SLOT & X == slot_w - 1 & Y == slot_h - 1) begin
 			if(slot_index == 3'd7)
 				slot_index <= 3'd0;
 			else
@@ -98,33 +207,26 @@ module vga_conveyor(CLOCK_50, reset, pulse, slot_status, slot_type, count_A, cou
 		
 		case(y_Q)
 			DRAW_BG: begin
-				if(X == 639 & Y == 479)
-					Y_D = DRAW_BELTFRAME;
+					Y_D = DRAW_SLOT;
 			end
-			DRAW_BELTFRAME: begin
-				if(X == 623 & Y == 359)
-					Y_D = DRAW_BELT;
-			end
-			DRAW_BELT: begin
-				if(X == 403 & Y == 275)
-					Y_D = DRAW_EMPTY;
-			end
-			DRAW_EMPTY: begin
-				if(slot_index == 3'd7 & X == slot_w - 1 & Y == slot_h - 1)
-					Y_D = DRAW_A;
-			end
-			DRAW_A: begin
-				if(slot_index == 3'd7 & X == slot_w - 1 & Y == slot_h - 1)
-					Y_D = DRAW_B;
-			end
-			DRAW_B: begin
+			DRAW_SLOT: begin
 				if(slot_index == 3'd7 & X == slot_w - 1 & Y == slot_h - 1)
 					Y_D = DRAW_BIN;
 			end
 			DRAW_BIN: begin
-				if(X==609 & Y==345)
+				if(X==601 & Y==360)
 					Y_D = DRAW_BELT;
 			end
+			DRAW_BELT: begin
+				if (X == 463 && Y == 283)
+					Y_D = DRAW_TEXT;
+			end
+			DRAW_TEXT: begin
+				if (X == 616 && Y == 40)
+					Y_D = DRAW_SLOT;
+			end
+			
+			default: Y_D = DRAW_BG;
 		endcase
 	end
 	
@@ -138,152 +240,30 @@ module vga_conveyor(CLOCK_50, reset, pulse, slot_status, slot_type, count_A, cou
 		
 		case (y_Q)
 			DRAW_BG: begin
-				color = 0;
-				write = 1'b1;
-				
-				if(X == 639) begin
-					Lxc = 1'b1;
-					
-					if(Y == 479)
-						Lyc = 1'b1;
-					else
-						Eyc = 1'b1;
-				end
-				else
-					Exc = 1'b1;
-			end
-			DRAW_BELTFRAME: begin
-				color = 9'b101101101;
-				if(X>=16 & Y>=252 & X<=407 &Y<=279)
-					write = 1'b1;
-
-				if (X>=480 & X<=623 & Y>= 160 & Y<= 239) begin
-					if (X<=483 | X>=620 |Y<=163 | Y>=236)
-						write = 1'b1;
-				end
-
-				if (X>=480 & X<=623 & Y>= 280 & Y<=359) begin
-					if (X<=483 | X>=620 |Y<=283 | Y>=356)
-						write = 1'b1;
-				end
-				
-				if (X>=484 & X<=619 & Y>=164 & Y<=187) begin
-					color = 9'b111000000;
-					write = 1'b1;
-				end
-				
-				if (X>=484 & X<=619 & Y>=284 & Y<=307) begin
-					color = 9'b000000111;
-					write = 1'b1;
-				end
-				
-				
-				if ( (Y>=196 & Y<=227) | (Y>=316 & Y<=347)) begin
-					if (X>=492 & X<=523) begin
-						if (X<=493 | X>=522 | Y<=197| Y>=346 | (Y>=226 & Y<=317)) begin
-							color = 9'b101101101;
-							write = 1'b1;
-						end
-					end
-
-					if (X>=536 & X<=567) begin
-						if (X<=537 | X>=566 | Y<=197| Y>=346 | (Y>=226 & Y<=317)) begin
-							color = 9'b101101101;
-							write = 1'b1;
-						end
-					end
-
-					if (X>=580 & X<=611) begin
-						if (X<=581 | X>=610 | Y<=197| Y>=346|  (Y>=226 & Y<=317)) begin
-							color = 9'b101101101;
-							write = 1'b1;
-						end
-					end
-				end
-				
-				if( (X>=408 & X<= 443 & Y>=264 & Y<=267)|(X>=440 & X<=443 & Y>=210 & Y<=330) | (X>=440 & X<=479 & Y>=210 & Y<=213) | (X>= 440 & X<=479 & Y>=327 & Y<= 330) ) begin
-					color = 9'b111111111;
-					write = 1'b1;
-				end
-
-				if(X == 623) begin
-					Lxc = 1'b1;
-					
-					if(Y == 359)
-						Lyc = 1'b1;
-					else
-						Eyc = 1'b1;
-				end
-				else
-					Exc = 1'b1;
+				Lxc = 1'b1;
+				Lyc = 1'b1;
 			end
 			DRAW_BELT: begin
-				color = 9'b010010010;
-				
-				if(belt_statu == 1'b0) begin
-					if (X[4:0] < 5'd4)
-						color = 9'b101101101;
-				end
-				else begin
-					if (X[4:0] >= 5'd16 & X[4:0] < 5'd20)
-						color = 9'b101101101;
-				end
-					
-				if(X>=20 & Y>=256)
+				if (X >= 16 && X <= 463 && Y >= 252 && Y <= 283)
 					write = 1'b1;
-				
-				if(X == 403) begin
+
+				if (X == 463) begin
 					Lxc = 1'b1;
-					
-					if(Y == 275)
+					if (Y == 283)
 						Lyc = 1'b1;
 					else
 						Eyc = 1'b1;
 				end
-				else
-					Exc = 1'b1;
+			else
+			Exc = 1'b1;
 			end
-			DRAW_EMPTY: begin
-				color = 9'b000000000;
-				if (slot_status[slot_index] == 1'b0)
-					write = 1'b1;
 				
-				if(X == slot_w - 1) begin
-					Lxc = 1'b1;
-					
-					if(Y == slot_h - 1)
-						Lyc = 1'b1;
-					else
-						Eyc = 1'b1;
-				end
-				else
-					Exc = 1'b1;
-			end
-			DRAW_A: begin
-				color = 9'b111000000;
-				if (slot_status[slot_index] == 1'b1 & slot_type[slot_index] == 1'b0)
-					write = 1'b1;
+			DRAW_SLOT: begin
+				write = 1'b1;
 				
-				if(X == slot_w - 1) begin
+				if(X == slot_w - 1)begin
 					Lxc = 1'b1;
-					
-					if(Y == slot_h - 1)
-						Lyc = 1'b1;
-					else
-						Eyc = 1'b1;
-				end
-				else
-					Exc = 1'b1;
-			end
-			DRAW_B: begin
-				color = 9'b000000111;
-				if (slot_status[slot_index] == 1'b1 & slot_type[slot_index] == 1'b1)
-					write = 1'b1;
-				
-				if(X == slot_w - 1) begin
-					Lxc = 1'b1;
-					
-					if(Y == slot_h - 1)
+					if(Y==slot_h - 1)
 						Lyc = 1'b1;
 					else
 						Eyc = 1'b1;
@@ -292,50 +272,51 @@ module vga_conveyor(CLOCK_50, reset, pulse, slot_status, slot_type, count_A, cou
 					Exc = 1'b1;
 			end
 			DRAW_BIN: begin
-			
-				if (Y>=198 & Y<=225) begin
-					if(X>=494 & X<=521) begin
+				color = 9'b001001010;
+				
+				if (Y>=193 & Y<=212) begin
+					if(X>=512 & X<=531) begin
 						write = 1'b1;
 						if(count_A >= 2'd1)
 							color = 9'b111000000;
 					end
 					
-					if(X>=538 & X<=565) begin
+					if(X>=547 & X<=566) begin
 						write = 1'b1;
 						if(count_A >= 2'd2)
 							color = 9'b111000000;
 					end
 					
-					if(X>=582 & X<=609) begin
+					if(X>=582 & X<=601) begin
 						write = 1'b1;
 						if(count_A >= 2'd3)
 							color = 9'b111000000;
 					end
 				end
 				
-				if (Y>=318 & Y<=345) begin
-					if(X>=494 & X<=521) begin
+				if (Y>=341 & Y<=360) begin
+					if(X>=512 & X<=531) begin
 						write = 1'b1;
 						if(count_B >= 2'd1)
 							color = 9'b000000111;
 					end
 					
-					if(X>=538 & X<=565) begin
+					if(X>=547 & X<=566) begin
 						write = 1'b1;
 						if(count_B >= 2'd2)
 							color = 9'b000000111;
 					end
 					
-					if(X>=582 & X<=609) begin
+					if(X>=582 & X<=601) begin
 						write = 1'b1;
 						if(count_B >= 2'd3)
 							color = 9'b000000111;
 					end
 				end
-				if(X==609)begin
+				if(X==601)begin
 					Lxc = 1'b1;
 					
-					if(Y==345)
+					if(Y==360)
 						Lyc = 1'b1;
 					else
 						Eyc = 1'b1;
@@ -343,9 +324,27 @@ module vga_conveyor(CLOCK_50, reset, pulse, slot_status, slot_type, count_A, cou
 				else
 					Exc = 1'b1;
 			end
+			DRAW_TEXT: begin
+				if(Y >= 25 & Y <= 40) begin
+					if((X >= 380 & X <= 491) | (X >= 505 & X <= 616))
+						write = 1'b1;
+				end
+				if (X==616) begin
+					Lxc = 1'b1;
+					if(Y == 40)
+						Lyc =1'b1;
+					else
+						Eyc = 1'b1;
+				end
+				else
+					Exc = 1'b1;
+			end
+			
+			
 			
 		endcase
 	end
+
 	
 endmodule
 
@@ -364,4 +363,19 @@ module up_count (R, Clock, Resetn, L, E, Q);
             Q <= R;
         else if (E)
             Q <= Q + 1'b1;
+endmodule
+
+
+// n-bit register with enable
+module regn(R, Resetn, E, Clock, Q);
+    parameter n = 8;
+    input wire [n-1:0] R;
+    input wire Resetn, E, Clock;
+    output reg [n-1:0] Q;
+
+    always @(posedge Clock)
+        if (!Resetn)
+            Q <= 0;
+        else if (E)
+            Q <= R;
 endmodule
